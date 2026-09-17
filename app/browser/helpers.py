@@ -27,14 +27,25 @@ def scopes(page: Page | Frame):
         yield fr
 
 
-def first_with_selector(page: Page, selector: str) -> Page | Frame:
-    for scope in scopes(page):
-        try:
-            if scope.locator(selector).count() > 0:
-                return scope
-        except Exception:
-            continue
-    return page
+def first_with_selector(page: Page, selector: str, *, timeout: int = 30000) -> Page | Frame:
+    """等待可见控件，持续重扫异步加载或导航中的 iframe。"""
+    deadline = time.monotonic() + timeout / 1000
+    while time.monotonic() < deadline:
+        for scope in scopes(page):
+            try:
+                loc = scope.locator(selector)
+                if loc.count() > 0 and loc.first.is_visible():
+                    # 子页面 HTML 可能先显示按钮，再执行绑定点击事件的脚本。
+                    scope.wait_for_load_state(
+                        "domcontentloaded", timeout=max(1, int((deadline - time.monotonic()) * 1000))
+                    )
+                    if loc.first.is_visible():
+                        return scope
+            except Exception:
+                # 首页切换路由时旧 iframe 会被移除，下一轮重新取得 frame。
+                continue
+        page.wait_for_timeout(100)
+    raise TimeoutError(f"等待页面控件超时（{timeout / 1000:g} 秒）：{selector}")
 
 
 def click_first(page: Page | Frame, locator_or_text: str, *, exact_text: bool = False, timeout: int = 15000):

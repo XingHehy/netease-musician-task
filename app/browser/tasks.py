@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import time
 from datetime import datetime
 from typing import Any, Optional
@@ -112,7 +114,11 @@ def _checkin_on_page(page: Page, account_id: Optional[int]) -> dict:
             musician_result = current
     if not musician_result["ok"]:
         _emit(account_id, musician_result["message"])
-    daily_result = _do_daily_task(page, account_id)
+    try:
+        daily_result = _do_daily_task(page, account_id)
+    except Exception as exc:  # noqa: BLE001
+        daily_result = {"ok": False, "message": f"日常签到异常：{exc}"}
+        _emit(account_id, daily_result["message"], "error")
     return {
         # 保留顶层字段兼容旧调用方；详细展示必须读取下面两个独立结果。
         "ok": bool(musician_result["ok"] and daily_result["ok"]),
@@ -136,6 +142,36 @@ def do_checkin(profile_dir: str, account_id: Optional[int] = None) -> dict:
 
 
 # ---------- 本地账号互助听歌 ----------
+def _track_media_end(page: Page) -> tuple[Any, dict]:
+    """监听 Chromium 的真实播放结束事件，不修改网站的播放器函数。"""
+    state: dict[str, Any] = {"durations": {}, "played": set(), "ended": set(), "ended_ms": 0}
+    session = page.context.new_cdp_session(page)
+
+    def on_events(payload):
+        player_id = payload.get("playerId")
+        for entry in payload.get("events", []):
+            try:
+                event = json.loads(entry["value"])
+                kind = event.get("event")
+                if kind == "kDurationChanged":
+                    duration = float(event.get("duration", 0))
+                    if math.isfinite(duration) and duration > 0:
+                        state["durations"][player_id] = duration * 1000
+                elif kind == "kPlay":
+                    state["played"].add(player_id)
+                elif kind == "kEnded":
+                    state["ended"].add(player_id)
+                # Chromium 的媒体日志可能跨批次乱序，结束事件先到时也要保留。
+                if player_id in state["played"] and player_id in state["ended"]:
+                    state["ended_ms"] = state["durations"].get(player_id, 0)
+            except (KeyError, TypeError, ValueError):
+                continue
+
+    session.on("Media.playerEventsAdded", on_events)
+    session.send("Media.enable")
+    return session, state
+
+
 def _read_playback_state(page: Page) -> dict[str, float | str]:
     """从主页面或 iframe 中读取播放器进度，单位统一为毫秒。"""
     script = """
@@ -224,6 +260,7 @@ def _listen_item_on_page(
     if not target_id.isdigit():
         return {"ok": False, "message": f"无效的歌曲/专辑 ID：{item_id}"}
 
+    _media_session, media_state = _track_media_end(page)
     page.goto(f"https://music.163.com/#/{item_kind}?id={target_id}", wait_until="domcontentloaded")
     page.wait_for_timeout(3000)
     if not _click_play_controls(page, force=True):
@@ -231,6 +268,7 @@ def _listen_item_on_page(
 
     deadline = time.time() + timeout_seconds
     last_log = 0.0
+    known_duration = 0.0
     while time.time() < deadline:
         from app.browser import registry
 
@@ -243,6 +281,11 @@ def _listen_item_on_page(
             return {"ok": False, "stopped": True, "item_id": item_id, "message": "任务已强制停止"}
         state = _read_playback_state(page)
         cur, dur = float(state.get("cur", 0)), float(state.get("dur", 0))
+        if dur > 0:
+            known_duration = dur
+        # 结束事件还需匹配歌曲时长，避免把网页的短提示音计成完整听歌。
+        if media_state["ended_ms"] > 0 and known_duration > 0 and abs(media_state["ended_ms"] - known_duration) < 1000:
+            cur = dur = media_state["ended_ms"]
         required_ms = min(dur, dur * max(34, min(100, play_percent)) / 100 + 5000) if dur > 0 else 0
         if required_ms > 0 and cur >= required_ms:
             _emit(account_id, f"本地互助计次完成：{item_id}（已播放 {cur / 1000:.0f}/{dur / 1000:.0f} 秒）")
@@ -359,30 +402,44 @@ def do_daily_run(
         result["auth_valid"] = True
         # 1) 签到（主标签页）
         if run_checkin:
-            result["checkin"] = _checkin_on_page(page, account_id)
+            try:
+                result["checkin"] = _checkin_on_page(page, account_id)
+            except Exception as exc:  # noqa: BLE001
+                failed = {"ok": False, "message": f"签到异常：{exc}"}
+                result["checkin"] = {**failed, "musician_checkin": failed, "daily_checkin": failed}
+                _emit(account_id, failed["message"], "error")
 
         # 2) 间隔任务（新标签页，浏览器不关）
         if run_interval:
             _emit(account_id, f"执行间隔任务（{interval_kind}），新建标签页")
-            tab = context.new_page()
+            tab = None
             try:
                 from app.config import BROWSER_TIMEOUT_MS
 
+                tab = context.new_page()
                 tab.set_default_timeout(BROWSER_TIMEOUT_MS)
                 if interval_kind == "vip":
                     result["interval"] = _vip_claim_on_page(context, tab, account_id)
                 else:
                     msg = publish_msg or "分享音乐"
                     result["interval"] = _publish_on_page(tab, account_id, msg, search_keyword)
+            except Exception as exc:  # noqa: BLE001
+                # 单项失败仍返回已完成的签到结果，供 runner 分别落库。
+                result["interval"] = {"ok": False, "message": str(exc)}
+                _emit(account_id, f"间隔任务（{interval_kind}）异常：{exc}", "error")
             finally:
                 try:
                     tab.close()
                 except Exception:
                     pass
 
-        result["cookie_str"] = cookies_to_str(context.cookies("https://music.163.com"))
+        try:
+            result["cookie_str"] = cookies_to_str(context.cookies("https://music.163.com"))
+        except Exception:
+            result["cookie_str"] = ""
 
-    bus.status(account_id, "done", "任务完成")
+    result["ok"] = all(value.get("ok") for key in ("checkin", "interval") if (value := result[key]) is not None)
+    bus.status(account_id, "done", "任务完成" if result["ok"] else "任务执行结束，部分任务未完成")
     return result
 
 
@@ -459,41 +516,22 @@ def _do_daily_task(page: Page, account_id: Optional[int]) -> dict:
         _emit(account_id, f"打开首页失败：{e}", "warn")
         return {"ok": False, "message": f"打开首页失败：{e}"}
 
-    # 等待侧边栏签到按钮出现（按稳定属性定位，不依赖文案）
-    btn_loc = None
-    deadline = time.time() + 10
-    while time.time() < deadline and btn_loc is None:
-        for scope in scopes(page):
-            try:
-                loc = scope.locator(S.SEL_DAILY_SIGN_BTN)
-                if loc.count() > 0:
-                    btn_loc = loc.first
-                    break
-            except Exception:
-                continue
-        if btn_loc is None:
-            page.wait_for_timeout(300)
-
-    if btn_loc is None:
-        # 检查是否已签到（已签到时按钮变为 u-btn2-dis，无 data-action='checkin'）
-        already_signed = False
-        for scope in scopes(page):
-            try:
-                if scope.locator("a.u-btn2-dis").count() > 0:
-                    already_signed = True
-                    break
-            except Exception:
-                continue
-        if already_signed:
+    # 刷新后已签到按钮会失去 sign 类；用容器和文案排除其他禁用按钮。
+    selector = f"{S.SEL_DAILY_SIGN_BTN}, .btnwrap a.u-btn2-dis:has-text('已签到')"
+    try:
+        scope = first_with_selector(page, selector)
+        btn_loc = scope.locator(selector).first
+        if "u-btn2-dis" in (btn_loc.get_attribute("class") or "").split():
             _emit(account_id, "日常签到：今日已签到")
             return {"ok": True, "message": "今日已签到"}
-        else:
-            _emit(account_id, "日常签到：未找到签到按钮（可能未登录或页面结构变化）", "warn")
-            return {"ok": False, "message": "未找到签到按钮（可能未登录或页面结构变化）"}
+    except Exception as exc:  # noqa: BLE001
+        message = f"日常签到页面未就绪或未找到签到按钮：{exc}"
+        _emit(account_id, message, "warn")
+        return {"ok": False, "message": message}
 
     # 判断是否已签到：data-action='checkin' 存在即视为可签，点击并监听接口确认。
     try:
-        with page.expect_response(_is_daily, timeout=8000) as resp_info:
+        with page.expect_response(_is_daily, timeout=20000) as resp_info:
             try:
                 btn_loc.click(force=True)
             except Exception:
@@ -524,16 +562,12 @@ def _publish_on_page(page: Page, account_id: Optional[int], msg: str, search_key
             return False
 
     _emit(account_id, "打开动态页，准备发布笔记...")
-    page.goto(S.FRIEND_URL, wait_until="networkidle")
-
-    scope = first_with_selector(page, S.SEL_PUB_EVENT)
-    if scope.locator(S.SEL_PUB_EVENT).count() == 0:
-        _emit(account_id, "未找到发笔记按钮，疑似未登录", "warn")
-        return {"ok": False, "event_id": None, "message": "not logged in"}
-
     try:
+        page.goto(S.FRIEND_URL, wait_until="domcontentloaded")
+        scope = first_with_selector(page, S.SEL_PUB_EVENT)
         scope.locator(S.SEL_PUB_EVENT).first.click()
         _emit(account_id, "已点击发笔记")
+        scope = first_with_selector(page, S.SEL_NOTE_TEXTAREA)
         scope.locator(S.SEL_NOTE_TEXTAREA).first.fill(msg)
         _emit(account_id, f"已输入文案：{msg[:20]}...")
 
@@ -541,7 +575,6 @@ def _publish_on_page(page: Page, account_id: Optional[int], msg: str, search_key
         search = first_with_selector(page, S.SEL_MUSIC_SEARCH)
         search.locator(S.SEL_MUSIC_SEARCH).first.fill(search_keyword)
         search.locator(S.SEL_MUSIC_SEARCH).first.press("Enter")
-        time.sleep(2)
         result_scope = first_with_selector(page, S.SEL_SEARCH_RESULT)
         result_scope.locator(S.SEL_SEARCH_RESULT).first.click()
         _emit(account_id, "已选择配乐")

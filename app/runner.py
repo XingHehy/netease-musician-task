@@ -152,7 +152,9 @@ def run_local_listen_batch(account_id: int, max_count: int) -> dict:
         return {"ok": False, "message": "当前账号未加入本地互助"}
     jobs = _build_local_listen_jobs(account_id, max_count)
     if not jobs:
-        return {"ok": False, "message": "暂无其他已加入本地互助的账号"}
+        message = "没有可播放的互助目标：请在其他音乐人账号开启本地互助，并填写歌曲/专辑 ID"
+        _emit_run(account_id, message)
+        return {"ok": False, "message": message}
 
     from app.browser.tasks import do_listen_music_batch
 
@@ -189,8 +191,15 @@ def run_local_listen_batch(account_id: int, max_count: int) -> dict:
         repo.add_log(account_id, "local_listen", "success" if ok else "fail", message)
         completed += 1 if ok else 0
     _record_auth_state(account_id, batch)
+    summary = f"完成 {completed}/{len(jobs)} 首"
+    if completed != len(jobs):
+        reason = next((r.get("message") for r in results if not r.get("ok") and r.get("message")), None)
+        reason = reason or batch.get("message")
+        if reason and reason != summary:
+            summary += f"；{reason}"
+        repo.add_log(account_id, "local_listen", "fail", summary)
     return {**batch, "ok": completed == len(jobs), "completed": completed,
-            "requested": len(jobs), "message": f"完成 {completed}/{len(jobs)} 首"}
+            "requested": len(jobs), "message": summary}
 
 
 def run_local_listen(account_id: int) -> dict:
@@ -216,7 +225,8 @@ def run_local_listen_to_limit(account_id: int) -> dict:
 
 
 def run_auto_local_listen_for_account(account_id: int) -> None:
-    run_local_listen_to_limit(account_id)
+    result = run_local_listen_to_limit(account_id)
+    _emit_run(account_id, f"自动本地互助听歌：{result.get('message', '未返回执行结果')}")
 
 
 # ---------- 间隔任务（发布动态 / VIP 领取）----------
@@ -310,6 +320,9 @@ def _emit_run(account_id: int, line: str) -> None:
 
 def _notify_manual_result(account_id: int, acc: dict, tasks: list[str], lines: list[str], *, ok: bool) -> None:
     """发送网页手动执行结果；通知失败不影响任务本身。"""
+    if not (repo.get_setting("custom_webhook_url", "") or repo.get_setting("wecom_webhook_key", "")):
+        _emit_run(account_id, "未配置通知渠道，已跳过结果通知（不影响任务执行）")
+        return
     task_names = {"checkin": "签到", "publish": "发布动态", "vip": "领取 VIP", "local_listen": "本地互助听歌"}
     selected = "、".join(task_names[t] for t in tasks if t in task_names)
     account_name = account_label(account_id, account=acc)
@@ -326,9 +339,10 @@ def _notify_manual_result(account_id: int, acc: dict, tasks: list[str], lines: l
             extra={"account": account_name, "tasks": tasks, "ok": ok},
         )
         if not sent:
-            _emit_run(account_id, "手动任务结果通知未发送（未配置通知渠道或发送失败）")
+            _emit_run(account_id, "手动任务结果通知发送失败（执行结果已保存）")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"手动任务结果通知失败：{e}")
+        _emit_run(account_id, "手动任务结果通知发送异常（执行结果已保存）")
 
 
 # ---------- 手动多选执行（网页「执行」弹窗）----------
@@ -432,6 +446,8 @@ def run_selected(account_id: int, tasks: list[str]) -> None:
         all_ok = all_ok and listen_ok
         result_lines.append(f"本地互助听歌：{listen_result.get('message', '未完成')}")
 
+    for line in result_lines:
+        _emit_run(account_id, line)
     _notify_manual_result(account_id, acc, tasks, result_lines, ok=all_ok)
 
 

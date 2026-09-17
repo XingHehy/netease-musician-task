@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -13,7 +14,10 @@ from app.logging_conf import logger
 from app.account_identity import account_label
 from app.runner import run_daily_for_account, run_auto_local_listen_for_account
 
-scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
+# 浏览器 worker 会抢占旧任务，同一时刻的自动任务必须排队执行。
+scheduler = BackgroundScheduler(
+    timezone="Asia/Shanghai", executors={"default": ThreadPoolExecutor(max_workers=1)}
+)
 
 
 def _parse_hhmm(s: str, default: str = "09:30") -> tuple[int, int]:
@@ -67,7 +71,7 @@ def reschedule_all() -> None:
                 args=[acc["id"]],
                 id=_job_id(acc["id"]),
                 replace_existing=True,
-                misfire_grace_time=3600,
+                misfire_grace_time=None,
             )
             logger.info(f"已排程账号 {account_label(acc['id'], account=acc)} 每日任务：{run_time}")
         if acc.get("local_listen_enabled"):
@@ -79,7 +83,7 @@ def reschedule_all() -> None:
                 args=[acc["id"]],
                 id=_listen_job_id(acc["id"]),
                 replace_existing=True,
-                misfire_grace_time=3600,
+                misfire_grace_time=None,
             )
             logger.info(f"已排程账号 {account_label(acc['id'], account=acc)} 本地互助听歌：{listen_time}")
 
