@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
-from typing import Optional
 
 from app.browser.manager import worker
 from app.event_bus import bus

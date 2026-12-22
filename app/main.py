@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -28,7 +27,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 @app.middleware("http")
 async def require_web_login(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/static/") or path in {"/login", "/api/auth/login"}:
+    if path.startswith("/static/") or path in {"/login", "/api/auth/login", "/healthz"}:
         return await call_next(request)
 
     session = get_session(request.cookies.get(SESSION_COOKIE))
@@ -54,6 +53,12 @@ async def _startup() -> None:
 
     start_scheduler()
     logger.info("应用启动完成")
+
+
+@app.get("/healthz")
+async def healthz() -> dict[str, str]:
+    """免登录探活：只证明 Web 进程活着，不暴露任何账号状态。"""
+    return {"status": "ok"}
 
 
 @app.get("/", response_class=HTMLResponse)

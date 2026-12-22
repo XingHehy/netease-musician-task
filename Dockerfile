@@ -41,13 +41,26 @@ RUN pip install --no-cache-dir \
     -r requirements.txt
 
 # 只装 Chromium 的系统依赖；浏览器二进制从上一阶段拷贝，不重复下载
+# 浏览器放共享路径而非 /root/.cache，这样非 root 用户也能读
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN python -m playwright install-deps chromium
-COPY --from=playwright-browser /root/.cache/ms-playwright /root/.cache/ms-playwright
+COPY --from=playwright-browser /root/.cache/ms-playwright /ms-playwright
 
 # 项目代码（改代码只影响本层及之后，前面的浏览器层继续用缓存）
+# .dockerignore 已排除 app/data、.env 等本地数据与凭据，不会打进镜像
 COPY . /app
+
+# 非 root 运行：数据目录归 app 用户。注意 bind mount 的宿主机目录若此前
+# 由 root 写入过，需先 chown 给 10001（或给目录放宽写权限），见 README。
+RUN groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid app --home-dir /app --no-create-home app \
+    && mkdir -p /app/app/data/profiles /app/app/data/log /app/app/data/debug \
+    && chown -R app:app /app /ms-playwright
+USER app
 
 # Web 服务：FastAPI + Uvicorn；容器内默认无头
 ENV PLAYWRIGHT_HEADLESS=1 APP_HOST=0.0.0.0 APP_PORT=8000
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import os,urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.getenv('APP_PORT','8000')}/healthz\", timeout=3)"
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

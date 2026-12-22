@@ -30,6 +30,8 @@ docker compose up -d --build
 
 `docker-compose.yml` 已把 `./app/data` 挂载出来持久化（SQLite + 浏览器 profile + 日志）。
 
+容器以非 root 用户（uid 10001）运行。若 `./app/data` 是旧版本以 root 写入的、升级后报权限错误，先在宿主机执行 `sudo chown -R 10001:10001 ./app/data` 再启动。
+
 也可以直接拉取已构建好的镜像运行（支持 `amd64` / `arm64`）：
 
 ```bash

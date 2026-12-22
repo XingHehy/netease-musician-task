@@ -1,0 +1,23 @@
+# 本地运行数据与凭据绝不能打进镜像：app/data 里有存账号的 SQLite 和浏览器 profile
+.git
+.github
+.env
+.env.*
+!.env.example
+app/data/
+.playwright_profiles/
+**/.playwright_profile_netease
+debug/
+log/
+# 开发文件，运行时不需要
+tests/
+docs/
+scripts/
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.idea/
+.vscode/
+.claude/
+.DS_Store

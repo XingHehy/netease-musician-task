@@ -1,0 +1,6 @@
+# 只装测试需要的轻量依赖：被测模块不拉 Playwright / opencv / ddddocr，
+# CI 不用装全量 requirements.txt（浏览器那套太重）。
+pytest==8.3.4
+ruff==0.8.4
+APScheduler==3.11.0
+Requests==2.32.5
