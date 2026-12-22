@@ -8,3 +8,4 @@ pillow==11.0.0
 Requests==2.32.5
 python-dotenv==1.1.1
 psutil==6.1.1
+pycryptodome==3.21.0
