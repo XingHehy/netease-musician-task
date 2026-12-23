@@ -86,3 +86,10 @@ resources JS 逆出并移植到 Python，与 JS 输出逐字节对照一致：
 2. 短信登录入口：界面填手机号发码、填验证码登录。
 3. 接口登录失败/8821 自动降级现有浏览器登录。
 4. 所有接口请求带重试（境外出口断连），cookie 不写日志。
+
+### SDK 真拖对照（2026-12-23 补充）
+
+完整 Yidun SDK 在 jsdom 中可跑通：生成 fp、v3/get 拉图、模拟拖动触发 v3/check。
+用 ddddocr 位移真拖 3 次，onVerify 均为 300 unpass；SDK 的 check 参数与本原型一致
+（width=320、type=2、data 含 d/m/p/f/ext，另带 dt）。即使用真 SDK 在非真实浏览器
+环境也过不了，进一步指向轨迹/环境指纹评分；纯接口或 jsdom 路径暂不能替代真实浏览器滑块。
